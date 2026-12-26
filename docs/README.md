@@ -19,8 +19,9 @@ Open `.env` locally. Keep credentials out of chats and Git. Existing process env
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Create a bot with `/newbot` in [@BotFather](https://t.me/BotFather) and copy its [bot token](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). |
 | `OPENAI_API_KEY` | Use an [OpenAI project key](https://platform.openai.com/api-keys). [API usage is billed separately from ChatGPT](https://developers.openai.com/api/docs/quickstart). |
-| `OPENAI_MODEL` | Choose a [Responses API model](https://developers.openai.com/api/docs/models) with vision, function calling, and support for the hosted tools you enable. The bot also uses it for summaries. |
-| `OPENAI_TOOLS` | Defaults to `code_interpreter,image_generation` when omitted. Set one name to enable just that tool or set `OPENAI_TOOLS=` to disable both. Hosted tools can incur additional charges. |
+| `OPENAI_MODEL` | Defaults to [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) with medium reasoning for conversations, visual questions and tasks. |
+| `OPENAI_COMPACTION_MODEL` | Defaults to [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) for automatic summaries and `/compact`. Summaries run without tools. |
+| `OPENAI_TOOLS` | Defaults to `code_interpreter,image_generation,web_search` when omitted. Remove individual names to disable those tools or set `OPENAI_TOOLS=` to disable all hosted tools. Hosted tools can incur additional charges. |
 | `ALLOWED_USER_IDS` | Comma-separated numeric Telegram user IDs. Leave this blank to start with AI access disabled. |
 
 ```powershell
@@ -45,7 +46,13 @@ Use one running instance per token and history directory. The bot ignores groups
 | `/compact` | Summarize older exchanges if at least two are available. |
 | `/reset` | Delete the sender's local conversation, including its summary and image references. Messages in Telegram remain. |
 
-Long replies are split into plain-text messages at [Telegram's message limit](https://core.telegram.org/bots/api#sendmessage).
+Long replies are split at [Telegram's message limit](https://core.telegram.org/bots/api#sendmessage). Inline source links stay clickable in each part.
+
+## Automatic web search
+
+Ask a question normally, such as “What's the latest stable version of TypeScript?” Terra can choose [web search](https://developers.openai.com/api/docs/guides/tools-web-search) when current information or verification would help. Tap a source domain in the reply to open it. There is no separate search command. Forwarded messages and history summaries cannot trigger searches.
+
+Search queries may use context from the conversation. The bot asks the model to keep personal details out of queries. Remove `web_search` from `OPENAI_TOOLS` and restart to disable web access. [Search calls and retrieved content](https://developers.openai.com/api/docs/pricing) can add to API costs.
 
 ## Forwards, replies and files
 

@@ -1,5 +1,6 @@
 import type OpenAI from "openai";
 import type { Response, ResponseOutputText } from "openai/resources/responses/responses";
+import { citedText } from "./citations.js";
 import { detectImageType, MAX_FILE_BYTES, readBytes } from "./telegram-io.js";
 
 export type Artifact = { name: string; bytes: Buffer; kind: "image" | "document" };
@@ -63,6 +64,7 @@ export async function deliverOutputs(
 
     // Keep references only. Resolve each attachment after the last upload finishes.
     const files = new Map<string, ResponseOutputText.ContainerFileCitation | string>();
+    const parts: string[] = [];
     for (const item of response.output) {
       if (item.type === "image_generation_call") {
         if (item.status !== "completed" || !item.result) throw new OutputError(unavailable);
@@ -70,6 +72,7 @@ export async function deliverOutputs(
       } else if (item.type === "message") {
         for (const part of item.content) {
           if (part.type !== "output_text") continue;
+          parts.push(citedText(part));
           for (const file of part.annotations ?? []) {
             if (file.type !== "container_file_citation") continue;
             if (!containers.has(file.container_id) || !validId(file.file_id)) {
@@ -82,7 +85,7 @@ export async function deliverOutputs(
     }
     if (files.size > MAX_FILES) throw new OutputError("Please request at most 10 files at a time.");
 
-    const text = response.output_text
+    const text = parts.join("")
       .replace(/!?\[[^\]\n]*\]\(\s*<?(?:sandbox:\/|\/mnt\/data\/)[^)\n]*\)/gi, "")
       .replace(/(?:sandbox:\/|\/mnt\/data\/)[^\s)\]]*/gi, "")
       .trim();

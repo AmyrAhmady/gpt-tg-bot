@@ -57,6 +57,17 @@ test("a standalone image needs no text, and ordinary text needs no tool", async 
   assert.deepEqual(plain.requests, []);
 });
 
+test("web citations are applied within their own output part before attachment markup is removed", async () => {
+  const url = "https://example.org/release";
+  const { deliver, sent } = await fixture([
+    { type: "web_search_call", status: "completed" }, call,
+    message("[Report](sandbox:/mnt/data/report.pdf) ", [citation]),
+    message("See [1]", [{ type: "url_citation", url, title: "Release", start_index: 4, end_index: 7 }]),
+  ]);
+  assert.equal(await deliver(), `See [example.org](${url})`);
+  assert.equal(sent[0]?.name, "report.pdf");
+});
+
 test("untrusted citations, sandbox paths, malformed images and excess outputs never trigger downloads", async () => {
   for (const items of [
     [message("Report", [{ ...citation, container_id: "cntr_other" }])],

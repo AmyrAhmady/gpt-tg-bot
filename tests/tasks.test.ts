@@ -119,7 +119,7 @@ test("generated images can be revisited and partial delivery retains only succes
     },
   }));
   assert.deepEqual(requests[0]?.tools, [
-    { type: "code_interpreter", container: { type: "auto" } }, { type: "image_generation" },
+    { type: "code_interpreter", container: { type: "auto" } }, { type: "image_generation" }, { type: "web_search" },
   ]);
   const resumed = restart();
   assert.deepEqual(await resumed.lastFiles(1), [{ kind: "image", name: "image-1.jpeg", fileId: "out-1" }]);

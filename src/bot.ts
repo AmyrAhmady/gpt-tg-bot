@@ -4,12 +4,13 @@ import { Bot, GrammyError, InputFile, type Context } from "grammy";
 import type { Message as TelegramMessage } from "grammy/types";
 import { APIError } from "openai";
 import { AlbumCollector } from "./albums.js";
+import { telegramReplies } from "./citations.js";
 import type { Conversation } from "./conversation.js";
 import { parseMessages } from "./messages.js";
 import { OutputError } from "./outputs.js";
 import { PdfError } from "./pdf.js";
 import {
-  downloadDocument, downloadImage, ImageDownloadError, MAX_FILE_BYTES, splitReply,
+  downloadDocument, downloadImage, ImageDownloadError, MAX_FILE_BYTES,
 } from "./telegram-io.js";
 
 type BotOptions = {
@@ -32,6 +33,7 @@ const help = [
   "I can read JPEG, PNG, static WebP, PDF, text, CSV, DOCX, XLSX and PPTX files.",
   "For a PDF, send up to 10 photos as one album with /pdf as the caption.",
   "You can also ask for a new file or image. I send the original as an attachment.",
+  "When web search is enabled, I can look up current information and link to my sources.",
   "I use OpenAI for chat and remember conversations across restarts. Long chats are summarized.",
   "",
   ...commands.slice(1).map(({ command, description }) => `/${command} — ${description}`),
@@ -76,8 +78,8 @@ export function createBot({ token, allowedUserIds, chat }: BotOptions): Bot {
         return sent.document.file_id;
       },
     }));
-    for (const part of splitReply(answer)) {
-      if (part.trim()) await ctx.reply(part, { link_preview_options: { is_disabled: true } });
+    for (const { text, entities } of telegramReplies(answer)) {
+      if (text.trim()) await ctx.reply(text, { entities, link_preview_options: { is_disabled: true } });
     }
   }
 

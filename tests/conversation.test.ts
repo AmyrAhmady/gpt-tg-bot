@@ -36,7 +36,7 @@ async function fixture(t: TestContext, outputs: (string | null)[]) {
     },
   });
   const store = new FileHistoryStore(dir);
-  const chat = new Conversation(store, client, "test-model");
+  const chat = new Conversation(store, client);
   return { chat, store, requests };
 }
 
@@ -48,7 +48,9 @@ test("short chats replay only the caller's turns, with no separate summary reque
   await chat.clear(1);
   await chat.reply(1, { text: "Start again" }, image);
   assert.equal(requests.length, 4);
-  assert.ok(requests.every((req) => req.model === "test-model" && req.store === false));
+  assert.ok(requests.every((req) => req.model === "gpt-6.1-terra" && req.store === false));
+  assert.ok(requests.every((req) => req.reasoning?.effort === "medium" && req.tool_choice === "auto"));
+  assert.ok(requests.every((req) => req.tools?.some((tool) => tool.type === "web_search")));
   assert.deepEqual(requests[1]?.input, [{ role: "user", content: "Bob" }]);
   assert.deepEqual(requests[2]?.input, [
     { role: "user", content: "Alice" },
@@ -63,6 +65,8 @@ test("only an image ID persists, and the next two exchanges can reference the pi
   const downloads: string[] = [];
   const load = { ...image, load: async (media: Media) => { downloads.push(media.fileId); return imageUrl; } };
   await chat.reply(1, { text: "What is it?", uploads: [photo("telegram-id")] }, load);
+  assert.equal(requests[0]?.model, "gpt-6.1-terra");
+  assert.equal(requests[0]?.reasoning?.effort, "medium");
   assert.deepEqual(requests[0]?.input, [{ role: "user", content: [
     { type: "input_text", text: "What is it?" },
     { type: "input_image", image_url: imageUrl, detail: "auto" },
@@ -94,6 +98,10 @@ test("automatic compaction rolls the old summary forward and retains recent exch
   const turns = Array.from({ length: 40 }, (_, i) => ({ user: `u${i}`, assistant: `a${i}` }));
   await store.save(1, { summary: "Old summary", turns });
   await chat.reply(1, { text: "Next" }, image);
+  assert.deepEqual(requests.map((req) => req.model), ["gpt-6-luna", "gpt-6.1-terra"]);
+  assert.equal(requests[0]?.tools, undefined);
+  assert.equal(requests[0]?.tool_choice, undefined);
+  assert.equal(requests[1]?.tool_choice, "auto");
   const summaryRequest = JSON.parse(String(requests[0]?.input));
   assert.equal(summaryRequest.summary, "Old summary");
   assert.equal(summaryRequest.transcript.length, 34);
@@ -129,6 +137,8 @@ test("manual compaction skips short chats and excludes file IDs from the transcr
   await store.save(7, { summary: "", turns: [first, last] });
   assert.equal(await chat.compact(7), true);
   assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.model, "gpt-6-luna");
+  assert.equal(requests[0]?.tools, undefined);
   assert.ok(!JSON.stringify(requests).includes("private-id"));
   assert.deepEqual(await store.load(7), { summary: "Old exchange", turns: [last] });
 });

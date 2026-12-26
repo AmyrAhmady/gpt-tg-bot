@@ -6,9 +6,9 @@ import { Conversation } from "./conversation.js";
 import { FileHistoryStore } from "./history.js";
 
 async function main() {
-  const { token, allowedUserIds, apiKey, model, tools } = loadConfig();
+  const { token, allowedUserIds, apiKey, model, tools, compactionModel } = loadConfig();
   const client = new OpenAI({ apiKey, timeout: 180_000, maxRetries: 1, logLevel: "off" });
-  const chat = new Conversation(new FileHistoryStore("data/history"), client, model, tools);
+  const chat = new Conversation(new FileHistoryStore("data/history"), client, model, tools, compactionModel);
   const bot = createBot({ token, allowedUserIds, chat });
 
   await bot.init();

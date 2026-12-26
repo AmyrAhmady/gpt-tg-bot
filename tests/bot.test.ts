@@ -178,6 +178,13 @@ test("long replies are delivered in order within Telegram's limit", async () => 
   assert.equal(sent.join(""), reply);
 });
 
+test("there is no separate /search command", async () => {
+  const { send, calls, sent } = fixture();
+  await send(1, { text: "/search test" });
+  assert.equal(calls.length, 0);
+  assert.match(sent[0]!, /unknown command/i);
+});
+
 test("errors do not expose private details in the logs or reply", async (t) => {
   const log = t.mock.method(console, "error", () => {});
   const { send, sent } = fixture(async () => { throw new Error("private-api-details"); });
