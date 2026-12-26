@@ -3,6 +3,9 @@ import { loadEnvFile } from "node:process";
 
 export class ConfigError extends Error {}
 
+export type HostedTool = "code_interpreter" | "image_generation";
+export const DEFAULT_TOOLS: HostedTool[] = ["code_interpreter", "image_generation"];
+
 export function readConfig(env: NodeJS.ProcessEnv) {
   function required(name: string) {
     const value = env[name]?.trim();
@@ -24,11 +27,21 @@ export function readConfig(env: NodeJS.ProcessEnv) {
     allowedUserIds.add(Number(id));
   }
 
+  const toolNames = env.OPENAI_TOOLS ?? DEFAULT_TOOLS.join(",");
+  const tools = new Set<HostedTool>();
+  for (const name of toolNames.split(",").map((tool) => tool.trim()).filter(Boolean)) {
+    if (name !== "code_interpreter" && name !== "image_generation") {
+      throw new ConfigError("OPENAI_TOOLS accepts code_interpreter and image_generation.");
+    }
+    tools.add(name);
+  }
+
   return {
     token,
     allowedUserIds,
     apiKey: required("OPENAI_API_KEY"),
     model: required("OPENAI_MODEL"),
+    tools: [...tools],
   };
 }
 

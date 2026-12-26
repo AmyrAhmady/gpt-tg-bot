@@ -6,10 +6,11 @@ import { test, type TestContext } from "node:test";
 import OpenAI from "openai";
 import type { ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses";
 import { Conversation } from "../src/conversation.js";
-import { FileHistoryStore } from "../src/history.js";
+import { FileHistoryStore, type Media } from "../src/history.js";
 
 const imageUrl = "data:image/jpeg;base64,/9j/4A==";
-const image = async () => imageUrl;
+const image = { load: async () => imageUrl, send: async () => "sent-file-id" };
+const photo = (fileId: string): Media => ({ kind: "image", fileId });
 
 async function fixture(t: TestContext, outputs: (string | null)[]) {
   const dir = await mkdtemp(join(tmpdir(), "mao-chat-"));
@@ -60,8 +61,8 @@ test("short chats replay only the caller's turns, with no separate summary reque
 test("only an image ID persists, and the next two exchanges can reference the pixels", async (t) => {
   const { chat, requests, store } = await fixture(t, ["A sign", "Blue", "Yes", "Done"]);
   const downloads: string[] = [];
-  const load = async (id: string) => { downloads.push(id); return imageUrl; };
-  await chat.reply(1, { text: "What is it?", imageFileId: "telegram-id" }, load);
+  const load = { ...image, load: async (media: Media) => { downloads.push(media.fileId); return imageUrl; } };
+  await chat.reply(1, { text: "What is it?", uploads: [photo("telegram-id")] }, load);
   assert.deepEqual(requests[0]?.input, [{ role: "user", content: [
     { type: "input_text", text: "What is it?" },
     { type: "input_image", image_url: imageUrl, detail: "auto" },
@@ -73,15 +74,15 @@ test("only an image ID persists, and the next two exchanges can reference the pi
   assert.ok(!JSON.stringify(requests).includes("telegram-id"));
   assert.ok(!JSON.stringify(requests[3]).includes(imageUrl));
   const history = await store.load(1);
-  assert.equal(history.turns[0]?.imageFileId, "telegram-id");
+  assert.equal(history.turns[0]?.uploads?.[0]?.fileId, "telegram-id");
   assert.ok(!JSON.stringify(history).includes(imageUrl));
 });
 
 test("an unavailable earlier image does not break chat, a missing new one fails before billing", async (t) => {
   const { chat, requests, store } = await fixture(t, ["Tree", "OK"]);
-  await chat.reply(8, { text: "Describe", imageFileId: "old" }, image);
-  const fail = async () => { throw new Error("offline"); };
-  await assert.rejects(chat.reply(8, { text: "Another", imageFileId: "new" }, fail));
+  await chat.reply(8, { text: "Describe", uploads: [photo("old")] }, image);
+  const fail = { ...image, load: async () => { throw new Error("offline"); } };
+  await assert.rejects(chat.reply(8, { text: "Another", uploads: [photo("new")] }, fail));
   await chat.reply(8, { text: "Thanks" }, fail);
   assert.equal(requests.length, 2);
   assert.match(JSON.stringify(requests[1]), /image unavailable/);
@@ -121,7 +122,7 @@ test("long text triggers compaction, but an incomplete result never replaces his
 test("manual compaction skips short chats and excludes file IDs from the transcript", async (t) => {
   const { chat, requests, store } = await fixture(t, ["Old exchange"]);
   assert.equal(await chat.compact(7), false);
-  const first = { user: "Describe", assistant: "Dog", imageFileId: "private-id" };
+  const first = { user: "Describe", assistant: "Dog", uploads: [photo("private-id")] };
   const last = { user: "What breed?", assistant: "Poodle" };
   await store.save(7, { summary: "", turns: [first] });
   assert.equal(await chat.compact(7), false);

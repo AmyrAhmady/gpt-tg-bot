@@ -1,26 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { InputFile } from "grammy";
 import type { Message } from "grammy/types";
 import { createBot } from "../src/bot.js";
+import type { Media } from "../src/history.js";
 import { MAX_IMAGE_BYTES } from "../src/telegram-io.js";
 
 type Chat = Parameters<typeof createBot>[0]["chat"];
 type Input = Parameters<Chat["reply"]>[1];
-type Incoming = Pick<Message, "text" | "caption" | "photo" | "document">;
+type Incoming = Partial<Pick<Message,
+  "message_id" | "text" | "caption" | "photo" | "document" |
+  "media_group_id" | "forward_origin" | "reply_to_message" | "quote"
+>>;
 
-function fixture(answer: Chat["reply"] = async () => "OK") {
+function fixture(answer: Chat["reply"] = async () => "OK", lastFiles: Chat["lastFiles"] = async () => []) {
   const calls: [number, Input][] = [];
   const commands: [string, number][] = [];
   const sent: string[] = [];
+  const documents: unknown[] = [];
   const bot = createBot({
     token: "123456:fake-token",
     allowedUserIds: new Set([1, 2]),
     chat: {
-      async reply(id, input, loadImage) {
+      async reply(id, input, io) {
         calls.push([id, input]);
-        return answer(id, input, loadImage);
+        return answer(id, input, io);
       },
+      lastFiles,
       async clear(id) { commands.push(["reset", id]); },
       async compact(id) { commands.push(["compact", id]); return true; },
     },
@@ -29,11 +36,15 @@ function fixture(answer: Chat["reply"] = async () => "OK") {
   // Intercept every Telegram request, including typing indicators.
   bot.api.config.use(async (_prev, method, payload) => {
     if (method === "sendMessage" && "text" in payload) sent.push(payload.text);
+    if (method === "sendDocument" && "document" in payload) {
+      documents.push(payload.document);
+      return { ok: true, result: { document: { file_id: "telegram-generated-id" } } as never };
+    }
     return { ok: true, result: true as never };
   });
   let seq = 0;
   async function send(id: number, content: Incoming, group = false) {
-    const text = content.text;
+    const command = content.text?.match(/^\/\S+/)?.[0];
     await bot.handleUpdate({
       update_id: ++seq,
       message: {
@@ -41,11 +52,11 @@ function fixture(answer: Chat["reply"] = async () => "OK") {
         from: { id, is_bot: false, first_name: "User" },
         chat: group ? { id: -1, type: "group", title: "Test" } : { id, type: "private", first_name: "User" },
         ...content,
-        ...(text?.startsWith("/") ? { entities: [{ type: "bot_command", offset: 0, length: text.length }] } : {}),
+        ...(command ? { entities: [{ type: "bot_command", offset: 0, length: command.length }] } : {}),
       },
     }).catch(bot.errorHandler);
   }
-  return { send, calls, commands, sent };
+  return { send, calls, commands, sent, documents };
 }
 
 test("groups are ignored and unapproved users can get their own ID only", async () => {
@@ -88,9 +99,75 @@ test("text, largest valid photo and image documents reach chat with captions", a
   });
   assert.deepEqual(calls, [
     [1, { text: "Hello" }],
-    [1, { text: "Describe this", imageFileId: "large" }],
-    [2, { text: "Read this", imageFileId: "doc" }],
+    [1, { text: "Describe this", uploads: [{ kind: "image", fileId: "large" }] }],
+    [2, { text: "Read this", uploads: [{ kind: "image", fileId: "doc", name: "test.png" }] }],
   ]);
+});
+
+test("a forwarded reset is conversation content and cannot clear history", async () => {
+  const { send, calls, commands } = fixture();
+  await send(1, {
+    text: "/reset",
+    forward_origin: { type: "hidden_user", date: 1, sender_user_name: "Another person" },
+  });
+  assert.deepEqual(commands, []);
+  assert.deepEqual(calls, [[1, { text: "/reset", forwarded: true }]]);
+});
+
+test("replies include older photos, captions, text and the selected quote from this chat", async () => {
+  const { send, calls } = fixture();
+  const chat = { type: "private", id: 1, first_name: "User" } as const;
+  // Telegram omits nested replies. grammY's ReplyMessage intersects incompatible optional types.
+  const original = (message_id: number, content: Pick<Message, "text" | "caption" | "photo">) =>
+    ({ message_id, date: 1, chat, ...content }) as NonNullable<Message["reply_to_message"]>;
+  await send(1, {
+    message_id: 50, text: "Which one?",
+    reply_to_message: original(2, {
+      caption: "My flowers",
+      photo: [{ file_id: "old", file_unique_id: "a", width: 80, height: 80 }],
+    }),
+  });
+  await send(1, {
+    message_id: 51, text: "Explain",
+    reply_to_message: original(3, { text: "My red rose" }),
+    quote: { text: "red", position: 3 },
+  });
+  await send(2, {
+    text: "Hello",
+    reply_to_message: original(4, { text: "Other user's text" }),
+  });
+  assert.deepEqual(calls, [
+    [1, { text: "Which one?", replyTo: { text: "My flowers", media: { kind: "image", fileId: "old" } } }],
+    [1, { text: "Explain", replyTo: { text: "My red rose\nSelected quote: red" } }],
+    [2, { text: "Hello" }],
+  ]);
+});
+
+test("ten album photos form one ordered turn before an immediate /pdf 10", async () => {
+  const { send, calls } = fixture();
+  const uploads = Array.from({ length: 10 }, (_, i) => ({ kind: "image", fileId: "photo" + (i + 1) }));
+  const album = uploads.map(({ fileId }, i) => ({
+    message_id: i + 1, media_group_id: "album", caption: i === 0 ? "Notes" : "",
+    photo: [{ file_id: fileId, file_unique_id: "uid-" + i, width: 80, height: 80 }],
+  }));
+  await Promise.all([...album.reverse().map(item => send(1, item)), send(1, { text: "/pdf 10" })]);
+  assert.deepEqual(calls, [[1, { text: "Notes", uploads }], [1, { text: "/pdf 10" }]]);
+});
+
+test("/resend reuses the caller's Telegram file ID without regenerating the file", async () => {
+  const files: Media[] = [];
+  const { send, calls, documents } = fixture(async (_, __, io) => {
+    const fileId = await io.send({ name: "notes.pdf", kind: "document", bytes: Buffer.from("notes") });
+    files.push({ kind: "document", fileId });
+    return "";
+  }, async id => id === 1 ? files : []);
+  await send(1, { text: "Make a PDF" });
+  await send(2, { text: "/resend" });
+  assert.equal(documents.length, 1);
+  assert.ok(documents[0] instanceof InputFile);
+  await send(1, { text: "/resend" });
+  assert.deepEqual(documents.slice(1), ["telegram-generated-id"]);
+  assert.equal(calls.length, 1);
 });
 
 test("long replies are delivered in order within Telegram's limit", async () => {

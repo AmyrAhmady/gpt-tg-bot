@@ -24,3 +24,10 @@ test("AI access defaults to nobody and requires explicit numeric IDs", () => {
     assert.throws(() => readConfig({ ...required, ALLOWED_USER_IDS: ids }), ConfigError);
   }
 });
+
+test("the owner can limit hosted tools or turn them off", () => {
+  assert.deepEqual(readConfig(required).tools, ["code_interpreter", "image_generation"]);
+  assert.deepEqual(readConfig({ ...required, OPENAI_TOOLS: "" }).tools, []);
+  assert.deepEqual(readConfig({ ...required, OPENAI_TOOLS: " image_generation " }).tools, ["image_generation"]);
+  assert.throws(() => readConfig({ ...required, OPENAI_TOOLS: "unsupported" }), ConfigError);
+});

@@ -1,52 +1,41 @@
 import { autoRetry } from "@grammyjs/auto-retry";
 import { sequentialize } from "@grammyjs/runner";
-import { Bot, GrammyError, type Context } from "grammy";
+import { Bot, GrammyError, InputFile, type Context } from "grammy";
 import type { Message as TelegramMessage } from "grammy/types";
 import { APIError } from "openai";
-import type { Conversation, Message } from "./conversation.js";
-import { downloadImage, ImageDownloadError, MAX_IMAGE_BYTES, splitReply } from "./telegram-io.js";
+import { AlbumCollector } from "./albums.js";
+import type { Conversation } from "./conversation.js";
+import { parseMessages } from "./messages.js";
+import { OutputError } from "./outputs.js";
+import { PdfError } from "./pdf.js";
+import {
+  downloadDocument, downloadImage, ImageDownloadError, MAX_FILE_BYTES, splitReply,
+} from "./telegram-io.js";
 
 type BotOptions = {
   token: string;
   allowedUserIds: ReadonlySet<number>;
-  chat: Pick<Conversation, "reply" | "compact" | "clear">;
+  chat: Pick<Conversation, "reply" | "compact" | "clear" | "lastFiles">;
 };
 
 export const commands = [
-  { command: "help", description: "How to chat and send images" },
+  { command: "help", description: "How to chat and send files" },
   { command: "id", description: "Show your Telegram user ID" },
+  { command: "pdf", description: "Combine the latest photos, for example /pdf 10" },
+  { command: "resend", description: "Send the last generated files again" },
   { command: "compact", description: "Summarize earlier exchanges" },
   { command: "reset", description: "Forget your conversation" },
 ];
 
 const help = [
-  "Send a message or attach a photo. Add a caption to ask a specific question.",
-  "I can read JPEG, PNG and static WebP images up to 8 MiB.",
-  "Your messages and images go to OpenAI. I remember this chat across restarts.",
-  "Long chats are summarized automatically.",
+  "Send or forward a message, reply to an old one, or attach a photo or document.",
+  "I can read JPEG, PNG, static WebP, PDF, text, CSV, DOCX, XLSX and PPTX files.",
+  "For a PDF, send up to 10 photos as one album with /pdf as the caption.",
+  "You can also ask for a new file or image. I send the original as an attachment.",
+  "I use OpenAI for chat and remember conversations across restarts. Long chats are summarized.",
   "",
   ...commands.slice(1).map(({ command, description }) => `/${command} — ${description}`),
 ].join("\n");
-
-function parseMessage(message: TelegramMessage): Message | undefined {
-  const text = message.text?.trim();
-  if (text) return { text };
-
-  const photo = message.photo
-    ?.filter((p) => (p.file_size ?? 0) <= MAX_IMAGE_BYTES)
-    .sort((a, b) => b.width * b.height - a.width * a.height)[0];
-  const file = photo ?? message.document;
-  if ((message.photo && !photo) || (file?.file_size ?? 0) > MAX_IMAGE_BYTES) {
-    throw new ImageDownloadError("Please send a smaller image (8 MiB maximum).");
-  }
-  if (!file || (message.document && !/^image\/(jpeg|png|webp)$/i.test(message.document.mime_type ?? ""))) {
-    return undefined;
-  }
-  return {
-    text: message.caption?.trim() || "Please describe this image.",
-    imageFileId: file.file_id,
-  };
-}
 
 async function withTyping<T>(ctx: Context, task: () => Promise<T>): Promise<T> {
   const typing = () => ctx.replyWithChatAction("typing").catch(() => undefined);
@@ -68,61 +57,79 @@ export function diagnostic(error: unknown): string {
 
 export function createBot({ token, allowedUserIds, chat }: BotOptions): Bot {
   const bot = new Bot(token);
+  const albums = new AlbumCollector<TelegramMessage>();
+  const ordered = sequentialize<Context>((ctx) => String(ctx.from!.id));
   bot.api.config.use(autoRetry({ maxRetryAttempts: 2, maxDelaySeconds: 30, rethrowHttpErrors: true }));
 
-  const messages = bot.on("message");
-  messages.use(async (ctx, next) => {
-    if (ctx.chat.type === "private" && !ctx.from.is_bot) await next();
-  });
-  messages.command("id", async (ctx) => {
-    await ctx.reply(`Your Telegram user ID is ${ctx.from.id}.`);
-  });
-  messages.use(async (ctx, next) => {
-    if (!allowedUserIds.has(ctx.from.id)) {
-      await ctx.reply(`This bot is private. Ask the owner to allow your Telegram ID ${ctx.from.id}.`);
-      return;
-    }
-    await next();
-  });
-  messages.use(sequentialize((ctx) => String(ctx.from.id)));
-
-  messages.command(["start", "help"], async (ctx) => {
-    await ctx.reply(help);
-  });
-  messages.command("reset", async (ctx) => {
-    await chat.clear(ctx.from.id);
-    await ctx.reply("I cleared my memory of this chat. Your Telegram messages are still here.");
-  });
-  messages.command("compact", async (ctx) => {
-    const changed = await withTyping(ctx, () => chat.compact(ctx.from.id));
-    await ctx.reply(changed ? "I summarized the earlier conversation." : "There’s too little history to summarize yet.");
-  });
-  messages.use(async (ctx) => {
-    const first = ctx.message.entities?.[0];
-    if (first?.type === "bot_command" && first.offset === 0) {
-      await ctx.reply("Unknown command. Try /help.");
-      return;
-    }
-    const message = parseMessage(ctx.message);
-    if (!message) {
-      await ctx.reply("Send text, a photo, or a JPEG, PNG or static WebP file.");
-      return;
-    }
-
-    const answer = await withTyping(ctx, () => chat.reply(ctx.from.id, message, async (id) => {
-      const file = await ctx.api.getFile(id);
-      return downloadImage(token, file);
+  async function respond(ctx: Context, items: TelegramMessage[]) {
+    const message = parseMessages(items);
+    const answer = await withTyping(ctx, () => chat.reply(ctx.from!.id, message, {
+      async load(media) {
+        const file = await ctx.api.getFile(media.fileId);
+        return media.kind === "image"
+          ? downloadImage(token, file, globalThis.fetch, media.name ? MAX_FILE_BYTES : undefined)
+          : downloadDocument(token, file, media.name ?? "");
+      },
+      async send({ bytes, name }) {
+        // Documents preserve original image quality and can be resent with the same API.
+        const sent = await ctx.replyWithDocument(new InputFile(bytes, name));
+        return sent.document.file_id;
+      },
     }));
     for (const part of splitReply(answer)) {
       if (part.trim()) await ctx.reply(part, { link_preview_options: { is_disabled: true } });
     }
+  }
+
+  bot.on("message", async (ctx) => {
+    if (ctx.chat.type !== "private" || ctx.from.is_bot) return;
+    const incoming = ctx.message;
+    const direct = !incoming.forward_origin;
+    if (direct && ctx.hasCommand("id")) {
+      await ctx.reply(`Your Telegram user ID is ${ctx.from.id}.`);
+      return;
+    }
+    if (!allowedUserIds.has(ctx.from.id)) {
+      await ctx.reply(`This bot is private. Ask the owner to allow your Telegram ID ${ctx.from.id}.`);
+      return;
+    }
+
+    // Register the album before taking the user's queue slot. Subsequent photos
+    // can join while the first update waits, and the next question stays behind it.
+    const batch = incoming.media_group_id
+      ? albums.collect(`${ctx.chat.id}:${incoming.media_group_id}`, incoming)
+      : undefined;
+    await ordered(ctx, async () => {
+      if (batch) {
+        const items = await batch;
+        if (items) await respond(ctx, items);
+        return;
+      }
+      if (direct && ctx.hasCommand(["start", "help"])) {
+        await ctx.reply(help);
+      } else if (direct && ctx.hasCommand("reset")) {
+        await chat.clear(ctx.from.id);
+        await ctx.reply("I cleared my memory of this chat. Your Telegram messages are still here.");
+      } else if (direct && ctx.hasCommand("compact")) {
+        const changed = await withTyping(ctx, () => chat.compact(ctx.from.id));
+        await ctx.reply(changed ? "I summarized the earlier conversation." : "There’s too little history to summarize yet.");
+      } else if (direct && ctx.hasCommand("resend")) {
+        const files = await chat.lastFiles(ctx.from.id);
+        if (!files.length) await ctx.reply("I have no generated files saved for this chat.");
+        for (const file of files) await ctx.replyWithDocument(file.fileId);
+      } else if (direct && incoming.entities?.[0]?.type === "bot_command" &&
+          incoming.entities[0].offset === 0 && !ctx.hasCommand("pdf")) {
+        await ctx.reply("Unknown command. Try /help.");
+      } else {
+        await respond(ctx, [incoming]);
+      }
+    });
   });
 
   bot.catch(async ({ ctx, error }) => {
-    if (!(error instanceof ImageDownloadError)) console.error(diagnostic(error));
-    const message = error instanceof ImageDownloadError
-      ? error.message
-      : "I couldn’t finish that request. Please try again.";
+    const show = error instanceof ImageDownloadError || error instanceof PdfError || error instanceof OutputError;
+    if (!show) console.error(diagnostic(error));
+    const message = show ? error.message : "I couldn’t finish that request. Please try again.";
     await ctx.reply(message).catch(() => undefined);
   });
   return bot;

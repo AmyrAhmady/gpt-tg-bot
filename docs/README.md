@@ -19,7 +19,8 @@ Open `.env` locally. Keep credentials out of chats and Git. Existing process env
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Create a bot with `/newbot` in [@BotFather](https://t.me/BotFather) and copy its [bot token](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). |
 | `OPENAI_API_KEY` | Use an [OpenAI project key](https://platform.openai.com/api-keys). [API usage is billed separately from ChatGPT](https://developers.openai.com/api/docs/quickstart). |
-| `OPENAI_MODEL` | Choose a [model](https://developers.openai.com/api/docs/models) that accepts text and images and produces text on the Responses API. The bot also uses it for summaries. |
+| `OPENAI_MODEL` | Choose a [Responses API model](https://developers.openai.com/api/docs/models) with vision, function calling, and support for the hosted tools you enable. The bot also uses it for summaries. |
+| `OPENAI_TOOLS` | Defaults to `code_interpreter,image_generation` when omitted. Set one name to enable just that tool or set `OPENAI_TOOLS=` to disable both. Hosted tools can incur additional charges. |
 | `ALLOWED_USER_IDS` | Comma-separated numeric Telegram user IDs. Leave this blank to start with AI access disabled. |
 
 ```powershell
@@ -39,20 +40,32 @@ Use one running instance per token and history directory. The bot ignores groups
 | --- | --- |
 | `/start`, `/help` | Show instructions without clearing history. |
 | `/id` | Show the sender's Telegram ID, even before approval. |
+| `/pdf` | Combine the latest photo or album. Add a count such as `/pdf 10` to select the last ten individual pictures. |
+| `/resend` | Send the most recent batch of generated attachments still in your history using Telegram file IDs. No regeneration or OpenAI call. |
 | `/compact` | Summarize older exchanges if at least two are available. |
 | `/reset` | Delete the sender's local conversation, including its summary and image references. Messages in Telegram remain. |
 
-Long replies are split into plain-text messages at [Telegram's message limit](https://core.telegram.org/bots/api#sendmessage). Send photos or JPEG, PNG and static WebP documents up to 8 MiB each. With no caption, the bot describes the image. Each item in an album is handled as a separate message.
+Long replies are split into plain-text messages at [Telegram's message limit](https://core.telegram.org/bots/api#sendmessage).
+
+## Forwards, replies and files
+
+- **Forward a message.** Forwarded text, captions and supported attachments are treated as material to summarize. A forwarded command such as `/reset` cannot clear history. Tools are disabled on forwarded turns. Send your own question or request separately.
+- **Reply to an older message.** Use Telegram's Reply action on your message or the bot's. The bot uses the [original message and selected quote](https://core.telegram.org/bots/api#message) that Telegram includes in the update. A reply can bring a photo or supported document back into context even after compaction or a reset. If Telegram omits the original, send it again. The bot cannot browse arbitrary past messages.
+- **Ask about a file.** Attach a photo (up to 8 MiB), or a JPEG, PNG, static WebP, PDF, TXT, Markdown, CSV, TSV, JSON, DOCX, XLSX or PPTX document (up to 19 MiB). For OpenAI requests the combined file budget is about 30 MiB. Add a question as the caption or reply to the file afterward. See [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs).
+- **Make a PDF.** Send 1–10 images as an album with `/pdf` in the caption, or send an album and then ask “Let's create a PDF of these 10 images.” The bot groups Telegram updates by album, in message order. It waits for ten items or 850 ms of quiet. Check the count if the connection is slow. An uncaptioned album gets one acknowledgement. An incomplete album is never padded with unrelated older photos.
+- **Request another output.** Ask for a spreadsheet, report, or generated image. With a compatible model, [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) can create downloadable files and [image generation](https://developers.openai.com/api/docs/guides/tools-image-generation) can return images. The bot sends up to ten originals as Telegram documents, each up to 19 MiB, to preserve quality. It attempts to remove the temporary OpenAI container after handling the response, even if an upload fails.
+
+The `/pdf` command and straightforward English photo-to-PDF requests run locally without a model call. The model can also invoke this feature in other languages. Each image gets its own portrait or landscape A4 page. Images are auto-oriented, fitted without cropping and encoded as JPEG with a white background. The local converter accepts images up to 32 megapixels and limits the longest edge to 2,800 pixels. The finished PDF must fit within 19 MiB.
 
 ## What the bot remembers
 
-The bot keeps one plaintext file per user at `data/history/<user-id>.json`. A successful exchange stores the user's text, the answer and, when applicable, a [Telegram file ID](https://core.telegram.org/bots/api#getfile). These files are local and unencrypted. Restrict access to this folder and to `.env`. Git ignores both.
+The bot keeps one plaintext file per user at `data/history/<user-id>.json`. It stores chat text including quoted context, answers and attachment metadata (kind, optional filename and [Telegram file ID](https://core.telegram.org/bots/api#getfile)). Incoming and generated files have separate lists. The bot records each successful file delivery so a later upload failure does not lose earlier IDs. These files are local and unencrypted. Restrict access to this folder and to `.env`. Git ignores both.
 
-**Images.** The bot downloads image bytes into RAM, sends a [base64 image input](https://developers.openai.com/api/docs/guides/images-vision) to OpenAI, and keeps no image files or image cache. Once a request finishes, the runtime can reclaim that memory. Garbage collection has no guaranteed deadline. A file ID has no local expiry. It disappears when its exchange is summarized or the user runs `/reset`.
+**Media.** Downloads, local PDFs and generated files pass through RAM. The bot writes no attachment bytes to disk. Once a request finishes, the runtime can reclaim that memory. Garbage collection has no guaranteed deadline. A file ID has no local expiry. Its saved reference disappears when its exchange is summarized or the user runs `/reset`.
 
-For follow-ups, the bot downloads the most recent image from the previous two exchanges, if available. This can add image token charges to those requests. After that, it relies on the discussion. Resend the image if you want another close look. A Telegram token or token-bearing file URL is never needed in the OpenAI prompt.
+For plain text follow-ups, the bot can download the most recent set of images from the previous two exchanges and send [image inputs](https://developers.openai.com/api/docs/guides/images-vision) again. This can add image token charges. Replying to a specific message takes priority. The bot keeps Telegram file IDs and token-bearing file URLs out of the model input.
 
-**Long chats.** Short chats need no manual compaction. Before the next answer, the bot summarizes older text if saved history reaches 40 exchanges or exceeds 32,000 UTF-16 code units, including any previous summary. This is a cost and context budget chosen for the bot. It does not measure a model's exact token limit.
+**Long chats.** Short chats need no manual compaction. Before the next model answer, the bot summarizes older text if saved history reaches 40 exchanges or exceeds 32,000 UTF-16 code units, including any previous summary. This is a cost and context budget chosen for the bot. It does not measure a model's exact token limit.
 
 A summary costs one additional model call. The bot keeps up to six recent exchanges verbatim within a 12,000-unit budget. In a short history with six exchanges or fewer, it tries to keep the newest one. The summary replaces older turns and can omit details. It includes text about images but receives no image bytes or file IDs. An incomplete summary or answer leaves the prior file intact.
 

@@ -6,9 +6,9 @@ import { Conversation } from "./conversation.js";
 import { FileHistoryStore } from "./history.js";
 
 async function main() {
-  const { token, allowedUserIds, apiKey, model } = loadConfig();
-  const client = new OpenAI({ apiKey, timeout: 90_000, maxRetries: 1, logLevel: "off" });
-  const chat = new Conversation(new FileHistoryStore("data/history"), client, model);
+  const { token, allowedUserIds, apiKey, model, tools } = loadConfig();
+  const client = new OpenAI({ apiKey, timeout: 180_000, maxRetries: 1, logLevel: "off" });
+  const chat = new Conversation(new FileHistoryStore("data/history"), client, model, tools);
   const bot = createBot({ token, allowedUserIds, chat });
 
   await bot.init();
@@ -18,7 +18,7 @@ async function main() {
   }
   const runner = run(bot, {
     runner: { fetch: { allowed_updates: ["message"] }, silent: true },
-    sink: { concurrency: 8 },
+    sink: { concurrency: 16 },
   });
   console.log(`Listening for private messages at @${bot.botInfo.username}.`);
   const stop = () => { void runner.stop(); };

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { FileHistoryStore } from "../src/history.js";
+import { FileHistoryStore, type History, type Media } from "../src/history.js";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "mao-history-"));
@@ -15,9 +15,9 @@ async function fixture(t: TestContext) {
 test("history survives restart, stays isolated, and can be reset repeatedly", async (t) => {
   const { directory, store } = await fixture(t);
   const empty = { summary: "", turns: [] };
-  const alice = {
+  const alice: History = {
     summary: "Earlier topic",
-    turns: [{ user: "What is this?", assistant: "🌊", imageFileId: "photo-42" }],
+    turns: [{ user: "What is this?", assistant: "🌊", uploads: [{ kind: "image", fileId: "photo-42" }] }],
   };
   const bob = { summary: "", turns: [{ user: "Hi", assistant: "Hello" }] };
   const id = 4_294_967_297;
@@ -37,13 +37,45 @@ test("history survives restart, stays isolated, and can be reset repeatedly", as
   assert.deepEqual(await readdir(directory), ["1.json"]);
 });
 
-test("the persisted turn contains only the text and Telegram file ID", async (t) => {
+test("uploads and outputs retain only Telegram metadata, including optional filenames", async (t) => {
   const { directory, store } = await fixture(t);
-  const turn = { user: "Describe", assistant: "A tree", imageFileId: "file-id" };
-  const withBuffer = { ...turn, image: Buffer.from("transient") };
-  await store.save(7, { summary: "", turns: [withBuffer] });
+  const photo: Media = { kind: "image", fileId: "photo-id" };
+  const document: Media = { kind: "document", fileId: "doc-id", name: "résumé.pdf" };
+  const result: Media = { kind: "image", fileId: "result-id", name: "tree.png" };
+  const text = { user: "Draw", assistant: "A tree" };
+  const transient = { bytes: Buffer.from("transient"), url: "data:image/png;base64,abc" };
+  const turn = {
+    ...text, ...transient,
+    uploads: [{ ...photo, ...transient }, document],
+    outputs: [{ ...result, ...transient }],
+  };
+  const second = { user: "Continue", assistant: "OK", uploads: [] };
+  const input = { summary: "", turns: [turn, second], ...transient };
+  await store.save(7, input);
+  const expected = {
+    summary: "",
+    turns: [{ ...text, uploads: [photo, document], outputs: [result] }, second],
+  };
   const raw = await readFile(join(directory, "7.json"), "utf8");
-  assert.deepEqual(JSON.parse(raw), { summary: "", turns: [turn] });
+  assert.deepEqual(JSON.parse(raw), expected);
+  assert.deepEqual(await store.load(7), expected);
+  assert.deepEqual(await readdir(directory), ["7.json"]);
+});
+
+test("legacy photo references migrate to uploads without changing the transcript", async (t) => {
+  const { directory, store } = await fixture(t);
+  await mkdir(directory);
+  const path = join(directory, "4.json");
+  const text = { user: "Describe", assistant: "A tree" };
+  const legacy = { summary: "Nature", turns: [{ ...text, imageFileId: "photo-id" }] };
+  await writeFile(path, JSON.stringify(legacy));
+  const history = await store.load(4);
+  assert.deepEqual(history, {
+    summary: "Nature",
+    turns: [{ ...text, uploads: [{ kind: "image", fileId: "photo-id" }] }],
+  });
+  await store.save(4, history);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), history);
 });
 
 test("malformed history is preserved and errors omit private text", async (t) => {
@@ -58,6 +90,16 @@ test("malformed history is preserved and errors omit private text", async (t) =>
     '{"summary":"","turns":[null]}',
     '{"summary":"","turns":[{"user":"private text"}]}',
     '{"summary":"","turns":[{"user":"x","assistant":"y","imageFileId":32}]}',
+    ...[
+      { uploads: null },
+      { uploads: [null] },
+      { uploads: [{ kind: "audio", fileId: "x" }] },
+      { uploads: [{ kind: "image", fileId: " " }] },
+      { uploads: [{ kind: "image", fileId: "data:image/png;base64,abc" }] },
+      { outputs: [{ kind: "document", fileId: 1 }] },
+      { outputs: [{ kind: "document", fileId: "x", name: false }] },
+      { uploads: [], imageFileId: "conflicting" },
+    ].map((extra) => JSON.stringify({ summary: "", turns: [{ user: "x", assistant: "y", ...extra }] })),
   ]) {
     await writeFile(path, raw);
     await assert.rejects(store.load(1), { message: "Invalid conversation history." });

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type Turn = { user: string; assistant: string; imageFileId?: string };
+export type Media = { kind: "image" | "document"; fileId: string; name?: string };
+export type Turn = { user: string; assistant: string; uploads?: Media[]; outputs?: Media[] };
 export type History = { summary: string; turns: Turn[] };
 
 export interface HistoryStore {
@@ -15,29 +16,44 @@ function invalidHistory(): Error {
   return new Error("Invalid conversation history.");
 }
 
-// Project onto the persisted fields so transient image buffers cannot be serialized.
-function normalizeHistory(value: unknown): History {
-  if (
-    !value || typeof value !== "object" ||
-    !("summary" in value) || typeof value.summary !== "string" ||
-    !("turns" in value) || !Array.isArray(value.turns)
-  ) {
-    throw invalidHistory();
-  }
-  const turns = value.turns.map((turn: unknown): Turn => {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Keep Telegram references only. Transient buffers and download URLs stay in memory.
+function normalizeMedia(value: unknown): Media[] {
+  if (!Array.isArray(value)) throw invalidHistory();
+  return value.map((item: unknown): Media => {
     if (
-      !turn || typeof turn !== "object" ||
-      !("user" in turn) || typeof turn.user !== "string" ||
-      !("assistant" in turn) || typeof turn.assistant !== "string"
+      !isRecord(item) || (item.kind !== "image" && item.kind !== "document") ||
+      typeof item.fileId !== "string" || !item.fileId.trim() || /^\s*data:/i.test(item.fileId)
     ) {
       throw invalidHistory();
     }
+    const media: Media = { kind: item.kind, fileId: item.fileId };
+    if ("name" in item) {
+      if (typeof item.name !== "string") throw invalidHistory();
+      media.name = item.name;
+    }
+    return media;
+  });
+}
+
+function normalizeHistory(value: unknown): History {
+  if (!isRecord(value) || typeof value.summary !== "string" || !Array.isArray(value.turns)) {
+    throw invalidHistory();
+  }
+  const turns = value.turns.map((turn: unknown): Turn => {
+    if (!isRecord(turn) || typeof turn.user !== "string" || typeof turn.assistant !== "string") {
+      throw invalidHistory();
+    }
     const result: Turn = { user: turn.user, assistant: turn.assistant };
+    if ("uploads" in turn) result.uploads = normalizeMedia(turn.uploads);
+    if ("outputs" in turn) result.outputs = normalizeMedia(turn.outputs);
     if ("imageFileId" in turn) {
-      if (typeof turn.imageFileId !== "string" || !turn.imageFileId.trim()) {
-        throw invalidHistory();
-      }
-      result.imageFileId = turn.imageFileId;
+      // Older records held one user photo. Upgrade them on the next save.
+      if ("uploads" in turn) throw invalidHistory();
+      result.uploads = normalizeMedia([{ kind: "image", fileId: turn.imageFileId }]);
     }
     return result;
   });
