@@ -9,6 +9,7 @@ import type { Conversation } from "./conversation.js";
 import { parseMessages } from "./messages.js";
 import { OutputError } from "./outputs.js";
 import { PdfError } from "./pdf.js";
+import { preparePhoto } from "./telegram-photo.js";
 import {
   downloadDocument, downloadImage, ImageDownloadError, MAX_FILE_BYTES,
 } from "./telegram-io.js";
@@ -23,7 +24,7 @@ export const commands = [
   { command: "help", description: "How to chat and send files" },
   { command: "id", description: "Show your Telegram user ID" },
   { command: "pdf", description: "Combine the latest photos, for example /pdf 10" },
-  { command: "resend", description: "Send the last generated files again" },
+  { command: "resend", description: "Repeat the latest photo or file delivery" },
   { command: "compact", description: "Summarize earlier exchanges" },
   { command: "reset", description: "Forget your conversation" },
 ];
@@ -32,7 +33,7 @@ const help = [
   "Send or forward a message, reply to an old one, or attach a photo or document.",
   "I can read JPEG, PNG, static WebP, PDF, text, CSV, DOCX, XLSX and PPTX files.",
   "For a PDF, send up to 10 photos as one album with /pdf as the caption.",
-  "You can also ask for a new file or image. I send the original as an attachment.",
+  "Images arrive as photos. Ask for a file when you need the original quality or transparency.",
   "When web search is enabled, I can look up current information and link to my sources.",
   "I use OpenAI for chat and remember conversations across restarts. Long chats are summarized.",
   "",
@@ -72,8 +73,14 @@ export function createBot({ token, allowedUserIds, chat }: BotOptions): Bot {
           ? downloadImage(token, file, globalThis.fetch, media.name ? MAX_FILE_BYTES : undefined)
           : downloadDocument(token, file, media.name ?? "");
       },
-      async send({ bytes, name }) {
-        // Documents preserve original image quality and can be resent with the same API.
+      async send({ bytes, name, kind, delivery }) {
+        if (kind === "image" && delivery !== "document") {
+          const photo = await preparePhoto(bytes);
+          const sent = await ctx.replyWithPhoto(new InputFile(photo.bytes, photo.name));
+          const largest = sent.photo.reduce((best, size) =>
+            size.width * size.height > best.width * best.height ? size : best);
+          return largest.file_id;
+        }
         const sent = await ctx.replyWithDocument(new InputFile(bytes, name));
         return sent.document.file_id;
       },
@@ -118,7 +125,11 @@ export function createBot({ token, allowedUserIds, chat }: BotOptions): Bot {
       } else if (direct && ctx.hasCommand("resend")) {
         const files = await chat.lastFiles(ctx.from.id);
         if (!files.length) await ctx.reply("I have no generated files saved for this chat.");
-        for (const file of files) await ctx.replyWithDocument(file.fileId);
+        for (const file of files) {
+          // Telegram file IDs are type-specific. All pre-upgrade outputs were documents.
+          if (file.delivery === "photo") await ctx.replyWithPhoto(file.fileId);
+          else await ctx.replyWithDocument(file.fileId);
+        }
       } else if (direct && incoming.entities?.[0]?.type === "bot_command" &&
           incoming.entities[0].offset === 0 && !ctx.hasCommand("pdf")) {
         await ctx.reply("Unknown command. Try /help.");

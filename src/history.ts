@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type Media = { kind: "image" | "document"; fileId: string; name?: string };
+export type Media = {
+  kind: "image" | "document";
+  fileId: string;
+  name?: string;
+  delivery?: "photo" | "document";
+};
 export type Turn = { user: string; assistant: string; uploads?: Media[]; outputs?: Media[] };
 export type History = { summary: string; turns: Turn[] };
 
@@ -34,6 +39,11 @@ function normalizeMedia(value: unknown): Media[] {
     if ("name" in item) {
       if (typeof item.name !== "string") throw invalidHistory();
       media.name = item.name;
+    }
+    if ("delivery" in item) {
+      if (item.delivery !== "photo" && item.delivery !== "document") throw invalidHistory();
+      if (item.delivery === "photo" && item.kind !== "image") throw invalidHistory();
+      media.delivery = item.delivery;
     }
     return media;
   });

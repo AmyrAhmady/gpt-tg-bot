@@ -46,7 +46,7 @@ export async function chatInput(
   for (const turn of history.turns) {
     const prefix = turn !== recent && turn.uploads?.some((file) => file.kind === "image")
       ? "[Earlier image unavailable] " : "";
-    const names = turn.outputs?.map((file) => file.name ?? file.kind) ?? [];
+    const names = turn.outputs?.map((file) => file.delivery === "photo" ? "Telegram photo" : file.name ?? file.kind) ?? [];
     const suffix = names.length ? `\n[Sent attachments: ${JSON.stringify(names)}]` : "";
     input.push({ role: "user", content: prefix + turn.user }, { role: "assistant", content: turn.assistant + suffix });
   }

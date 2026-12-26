@@ -3,8 +3,9 @@ import type { Tool } from "openai/resources/responses/responses";
 import { DEFAULT_COMPACTION_MODEL, DEFAULT_MODEL, DEFAULT_TOOLS, type HostedTool } from "./config.js";
 import { chatInput, userText, type LoadMedia } from "./context.js";
 import type { History, HistoryStore, Media, Turn } from "./history.js";
+import { chooseImageDelivery, existingImage, resendImageTool, type Delivery } from "./image-delivery.js";
 import type { Message } from "./messages.js";
-import { deliverOutputs, type Artifact } from "./outputs.js";
+import { deliverOutputs, OutputError, type Artifact } from "./outputs.js";
 import { imagesToPdf, PdfError } from "./pdf.js";
 import { pdfRequest, photoGroups, photoTool, selectPhotos } from "./photo-request.js";
 
@@ -21,6 +22,8 @@ const CHAT_INSTRUCTIONS = [
   "Use combine_photos for simple photo PDFs.",
   "For other file requests use Code Interpreter if available and include a download link to each finished file.",
   "Use image generation only for requested image creation or edits. Telegram delivers the attachments.",
+  "Images are photos by default. A request for a file, transparency or original quality should preserve the original.",
+  "To send an existing image again, call resend_image instead of recreating it. A Telegram photo may already be compressed.",
   "Never claim to have generated a file without using a tool. Ask the user to reply to a missing attachment.",
 ].join(" ");
 
@@ -58,6 +61,8 @@ export class Conversation {
   async reply(userId: number, message: Message, io: MediaIO): Promise<string> {
     let history = await this.store.load(userId);
     const groups = photoGroups(history, message);
+    const target = message.replyTo?.media ?? groups.at(-1)?.at(-1);
+    const previousRequests = history.turns.slice(-2).map((prior) => prior.user.slice(-750));
     const count = message.forwarded ? undefined : pdfRequest(message.text);
     const turn: Turn = { user: userText(message), assistant: "" };
     if (message.uploads) turn.uploads = message.uploads;
@@ -69,9 +74,15 @@ export class Conversation {
       turn.assistant = text;
       await this.store.save(userId, history);
     };
+    let batchDelivery: Delivery | undefined;
     const send = async (artifact: Artifact) => {
+      const { name, kind } = artifact;
+      if (kind === "image" && !artifact.delivery) {
+        batchDelivery ??= await chooseImageDelivery(this.client, this.model, message.text, previousRequests);
+        artifact = { ...artifact, delivery: batchDelivery };
+      }
       const fileId = await io.send(artifact);
-      (turn.outputs ??= []).push({ fileId, name: artifact.name, kind: artifact.kind });
+      (turn.outputs ??= []).push({ fileId, name, kind, ...(artifact.delivery && { delivery: artifact.delivery }) });
       await save("Sent an attachment.");
     };
     const makePdf = async (n: number) => {
@@ -96,13 +107,20 @@ export class Conversation {
     if (history.turns.length >= MAX_TURNS || chars > MAX_CHARS) {
       history = await this.summarize(history);
     }
-    const input = await chatInput(history, message, io.load);
+    // Reuse a download from this request if the model asks to change its delivery type.
+    let targetData: string | undefined;
+    const input = await chatInput(history, message, async (file) => {
+      const data = await io.load(file);
+      if (file.fileId === target?.fileId) targetData = data;
+      return data;
+    });
     const tools: Tool[] = [];
     if (!message.forwarded) {
       for (const type of this.hostedTools) {
         tools.push(type === "code_interpreter" ? { type, container: { type: "auto" } } : { type });
       }
       if (groups.length) tools.push(photoTool);
+      if (target?.kind === "image") tools.push(resendImageTool);
     }
     const instructions = tools.some((tool) => tool.type === "web_search")
       ? `${CHAT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS}`
@@ -113,8 +131,20 @@ export class Conversation {
       max_output_tokens: 8192, ...(tools.length && { tools, tool_choice: "auto" as const }),
     });
     const call = response.output.find((item) => item.type === "function_call");
-    if (call && call.name === photoTool.name && !message.forwarded && response.status === "completed" &&
+    if (call && !message.forwarded && response.status === "completed" &&
         response.output.every((item) => ["function_call", "reasoning", "message", "web_search_call"].includes(item.type))) {
+      if (call.name === resendImageTool.name && target?.kind === "image") {
+        const copy = existingImage(targetData ?? await io.load(target), call.arguments);
+        await send(copy);
+        const wasPhoto = target.delivery === "photo" || (!target.delivery && !target.name);
+        if (wasPhoto && copy.delivery === "document") {
+          const note = "I sent Telegram’s largest available copy as a file. It may already be compressed.";
+          await save(note);
+          return note;
+        }
+        return "";
+      }
+      if (call.name !== photoTool.name) throw new OutputError("I couldn’t complete that action.");
       // The model chooses a count only. IDs are always resolved within the caller's own history.
       let args: unknown;
       try {

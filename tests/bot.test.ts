@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { InputFile } from "grammy";
 import type { Message } from "grammy/types";
+import sharp from "sharp";
 import { createBot } from "../src/bot.js";
 import type { Media } from "../src/history.js";
 import { MAX_IMAGE_BYTES } from "../src/telegram-io.js";
@@ -19,6 +20,7 @@ function fixture(answer: Chat["reply"] = async () => "OK", lastFiles: Chat["last
   const commands: [string, number][] = [];
   const sent: string[] = [];
   const documents: unknown[] = [];
+  const photos: unknown[] = [];
   const bot = createBot({
     token: "123456:fake-token",
     allowedUserIds: new Set([1, 2]),
@@ -36,6 +38,15 @@ function fixture(answer: Chat["reply"] = async () => "OK", lastFiles: Chat["last
   // Intercept every Telegram request, including typing indicators.
   bot.api.config.use(async (_prev, method, payload) => {
     if (method === "sendMessage" && "text" in payload) sent.push(payload.text);
+    if (method === "sendPhoto" && "photo" in payload) {
+      photos.push(payload.photo);
+      const photo = [
+        { file_id: "thumb", file_unique_id: "a", width: 48, height: 30 },
+        { file_id: "largest", file_unique_id: "b", width: 128, height: 80 },
+        { file_id: "medium", file_unique_id: "c", width: 96, height: 60 },
+      ];
+      return { ok: true, result: { photo } as never };
+    }
     if (method === "sendDocument" && "document" in payload) {
       documents.push(payload.document);
       return { ok: true, result: { document: { file_id: "telegram-generated-id" } } as never };
@@ -56,7 +67,7 @@ function fixture(answer: Chat["reply"] = async () => "OK", lastFiles: Chat["last
       },
     }).catch(bot.errorHandler);
   }
-  return { send, calls, commands, sent, documents };
+  return { send, calls, commands, sent, documents, photos };
 }
 
 test("groups are ignored and unapproved users can get their own ID only", async () => {
@@ -168,6 +179,53 @@ test("/resend reuses the caller's Telegram file ID without regenerating the file
   await send(1, { text: "/resend" });
   assert.deepEqual(documents.slice(1), ["telegram-generated-id"]);
   assert.equal(calls.length, 1);
+});
+
+function png() {
+  return sharp({ create: { width: 128, height: 80, channels: 4, background: "blue" } }).png().toBuffer();
+}
+
+test("generated images default to photos and return the largest Telegram size's file ID", async () => {
+  const bytes = await png();
+  let fileId: string | undefined;
+  const { send, photos, documents } = fixture(async (_, __, io) => {
+    fileId = await io.send({ kind: "image", name: "blue.png", bytes });
+    return "";
+  });
+  await send(1, { text: "Draw a blue rectangle" });
+  assert.equal(photos.length, 1);
+  assert.ok(photos[0] instanceof InputFile);
+  assert.equal(fileId, "largest");
+  assert.deepEqual(documents, []);
+});
+
+test("explicit image documents preserve the filename and exact original bytes", async () => {
+  const original = await png();
+  let fileId: string | undefined;
+  const { send, photos, documents } = fixture(async (_, __, io) => {
+    fileId = await io.send({ kind: "image", name: "blue.png", bytes: Buffer.from(original), delivery: "document" });
+    return "";
+  });
+  await send(1, { text: "Send as a file" });
+  assert.equal(documents.length, 1);
+  assert.ok(documents[0] instanceof InputFile);
+  assert.equal(documents[0].filename, "blue.png");
+  assert.deepEqual(await documents[0].toRaw(), original);
+  assert.equal(fileId, "telegram-generated-id");
+  assert.deepEqual(photos, []);
+});
+
+test("/resend uses the original Telegram method for mixed files and legacy image documents", async () => {
+  const { send, photos, documents, calls } = fixture(undefined, async () => [
+    { kind: "image", fileId: "photo-id", delivery: "photo" },
+    { kind: "document", fileId: "pdf-id" },
+    { kind: "image", fileId: "png-id", delivery: "document" },
+    { kind: "image", fileId: "legacy-id" },
+  ]);
+  await send(1, { text: "/resend" });
+  assert.deepEqual(photos, ["photo-id"]);
+  assert.deepEqual(documents, ["pdf-id", "png-id", "legacy-id"]);
+  assert.deepEqual(calls, []);
 });
 
 test("long replies are delivered in order within Telegram's limit", async () => {

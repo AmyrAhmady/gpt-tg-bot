@@ -3,7 +3,12 @@ import type { Response, ResponseOutputText } from "openai/resources/responses/re
 import { citedText } from "./citations.js";
 import { detectImageType, MAX_FILE_BYTES, readBytes } from "./telegram-io.js";
 
-export type Artifact = { name: string; bytes: Buffer; kind: "image" | "document" };
+export type Artifact = {
+  name: string;
+  bytes: Buffer;
+  kind: "image" | "document";
+  delivery?: "photo" | "document";
+};
 export class OutputError extends Error {}
 
 const MAX_FILES = 10;

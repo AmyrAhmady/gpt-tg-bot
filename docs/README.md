@@ -42,7 +42,7 @@ Use one running instance per token and history directory. The bot ignores groups
 | `/start`, `/help` | Show instructions without clearing history. |
 | `/id` | Show the sender's Telegram ID, even before approval. |
 | `/pdf` | Combine the latest photo or album. Add a count such as `/pdf 10` to select the last ten individual pictures. |
-| `/resend` | Send the most recent batch of generated attachments still in your history using Telegram file IDs. No regeneration or OpenAI call. |
+| `/resend` | Repeat the latest batch using its Telegram file IDs. Photos stay photos and files stay files. This works for older image documents too, without an OpenAI call. |
 | `/compact` | Summarize older exchanges if at least two are available. |
 | `/reset` | Delete the sender's local conversation, including its summary and image references. Messages in Telegram remain. |
 
@@ -60,13 +60,21 @@ Search queries may use context from the conversation. The bot asks the model to 
 - **Reply to an older message.** Use Telegram's Reply action on your message or the bot's. The bot uses the [original message and selected quote](https://core.telegram.org/bots/api#message) that Telegram includes in the update. A reply can bring a photo or supported document back into context even after compaction or a reset. If Telegram omits the original, send it again. The bot cannot browse arbitrary past messages.
 - **Ask about a file.** Attach a photo (up to 8 MiB), or a JPEG, PNG, static WebP, PDF, TXT, Markdown, CSV, TSV, JSON, DOCX, XLSX or PPTX document (up to 19 MiB). For OpenAI requests the combined file budget is about 30 MiB. Add a question as the caption or reply to the file afterward. See [OpenAI file inputs](https://developers.openai.com/api/docs/guides/file-inputs).
 - **Make a PDF.** Send 1–10 images as an album with `/pdf` in the caption, or send an album and then ask “Let's create a PDF of these 10 images.” The bot groups Telegram updates by album, in message order. It waits for ten items or 850 ms of quiet. Check the count if the connection is slow. An uncaptioned album gets one acknowledgement. An incomplete album is never padded with unrelated older photos.
-- **Request another output.** Ask for a spreadsheet, report, or generated image. With a compatible model, [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) can create downloadable files and [image generation](https://developers.openai.com/api/docs/guides/tools-image-generation) can return images. The bot sends up to ten originals as Telegram documents, each up to 19 MiB, to preserve quality. It attempts to remove the temporary OpenAI container after handling the response, even if an upload fails.
+- **Request another output.** Ask for a spreadsheet, report, or generated image. With a compatible model, [Code Interpreter](https://developers.openai.com/api/docs/guides/tools-code-interpreter) can create downloadable files and [image generation](https://developers.openai.com/api/docs/guides/tools-image-generation) can return images. The bot accepts up to ten outputs of 19 MiB each. PDFs and other non-image files always arrive as documents. It attempts to remove the temporary OpenAI container after handling the response, even if an upload fails.
+
+### Photo or file
+
+Images arrive as inline Telegram photos by default. Ask for a file upfront to keep the original bytes. For example, “Draw a sunset” gives you a photo, while “Send the sunset without compression” or “Make a transparent PNG logo” requests a document. The bot prepares oversized photos in memory to fit [Telegram's photo limits](https://core.telegram.org/bots/api#sendphoto).
+
+When a response produces images, the chat model makes one additional text-only decision for the batch. It sees the request and short excerpts from the two most recent user messages. No image bytes or Telegram IDs are sent for this decision. If the preference is unclear or the decision fails, the bot sends a photo.
+
+To switch formats later, reply to an image and ask “Send this as a file” or “Send this as a normal photo.” Telegram requires a [new upload to change delivery type](https://core.telegram.org/bots/api#sending-files). The bot can send the largest available Telegram photo as a file, but cannot undo compression or restore transparency once lost.
 
 The `/pdf` command and straightforward English photo-to-PDF requests run locally without a model call. The model can also invoke this feature in other languages. Each image gets its own portrait or landscape A4 page. Images are auto-oriented, fitted without cropping and encoded as JPEG with a white background. The local converter accepts images up to 32 megapixels and limits the longest edge to 2,800 pixels. The finished PDF must fit within 19 MiB.
 
 ## What the bot remembers
 
-The bot keeps one plaintext file per user at `data/history/<user-id>.json`. It stores chat text including quoted context, answers and attachment metadata (kind, optional filename and [Telegram file ID](https://core.telegram.org/bots/api#getfile)). Incoming and generated files have separate lists. The bot records each successful file delivery so a later upload failure does not lose earlier IDs. These files are local and unencrypted. Restrict access to this folder and to `.env`. Git ignores both.
+The bot keeps one plaintext file per user at `data/history/<user-id>.json`. It stores chat text including quoted context, answers and attachment metadata (kind, delivery method, optional filename and [Telegram file ID](https://core.telegram.org/bots/api#getfile)). Incoming and generated files have separate lists. The bot records each successful file delivery so a later upload failure does not lose earlier IDs. These files are local and unencrypted. Restrict access to this folder and to `.env`. Git ignores both.
 
 **Media.** Downloads, local PDFs and generated files pass through RAM. The bot writes no attachment bytes to disk. Once a request finishes, the runtime can reclaim that memory. Garbage collection has no guaranteed deadline. A file ID has no local expiry. Its saved reference disappears when its exchange is summarized or the user runs `/reset`.
 

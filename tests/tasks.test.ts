@@ -18,6 +18,9 @@ const message = { type: "message", content: [{ type: "output_text", text: "OK" }
 const generated = {
   id: "image-output", type: "image_generation_call", status: "completed", result: "/9j/4A==",
 };
+const choice = (delivery: string) => ({
+  type: "message", content: [{ type: "output_text", text: JSON.stringify({ delivery }) }],
+});
 
 async function fixture(t: TestContext, responses: object[][] = []) {
   const dir = await mkdtemp(join(tmpdir(), "mao-tasks-"));
@@ -108,7 +111,7 @@ test("forwarded content has no tools and a Telegram reply can reopen an old docu
 
 test("generated images can be revisited and partial delivery retains only successful IDs", async (t) => {
   const { chat, restart, io, requests, loaded } = await fixture(t, [
-    [generated, { ...generated, id: "second" }], [message],
+    [generated, { ...generated, id: "second" }], [choice("photo")], [message],
   ]);
   let deliveries = 0;
   await assert.rejects(chat.reply(1, { text: "Draw two images" }, {
@@ -122,10 +125,68 @@ test("generated images can be revisited and partial delivery retains only succes
     { type: "code_interpreter", container: { type: "auto" } }, { type: "image_generation" }, { type: "web_search" },
   ]);
   const resumed = restart();
-  assert.deepEqual(await resumed.lastFiles(1), [{ kind: "image", name: "image-1.jpeg", fileId: "out-1" }]);
+  assert.deepEqual(await resumed.lastFiles(1), [{ kind: "image", name: "image-1.jpeg", fileId: "out-1", delivery: "photo" }]);
   await resumed.reply(1, { text: "Describe the colors." }, io);
   assert.deepEqual(loaded, ["out-1"]);
-  assert.doesNotMatch(JSON.stringify(requests[1]), /out-1/);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /out-1/);
   await resumed.clear(1);
   assert.deepEqual(await resumed.lastFiles(1), []);
+});
+
+test("one text-only delivery decision applies to all images and never enters history", async (t) => {
+  const { dir, chat, io, requests, sent, restart } = await fixture(t, [
+    [generated, { ...generated, id: "second" }], [choice("document")],
+  ]);
+  const text = "Necesito dos imágenes sin pérdida de calidad";
+  assert.equal(await chat.reply(1, { text, uploads: [photo(7)] }, io), "");
+  assert.equal(requests.length, 2);
+  const decision = requests[1]!;
+  assert.equal(decision.model, "test-model");
+  assert.equal(decision.store, false);
+  assert.equal(decision.tools, undefined);
+  assert.equal(decision.text?.format?.type, "json_schema");
+  assert.equal(JSON.parse(String(decision.input)).request, text);
+  assert.doesNotMatch(JSON.stringify(decision), /telegram-7|data:image|base64/);
+  assert.deepEqual(sent.map((item) => item.delivery), ["document", "document"]);
+  assert.deepEqual(sent[0]!.bytes, Buffer.from(generated.result, "base64"));
+  const outputs = await restart().lastFiles(1);
+  assert.deepEqual(outputs.map((file) => file.delivery), ["document", "document"]);
+  const stored = JSON.parse(await readFile(join(dir, "1.json"), "utf8"));
+  assert.equal(stored.turns.length, 1);
+  assert.equal(stored.turns[0].assistant, "Sent an attachment.");
+});
+
+test("a missing or invalid model preference defaults to an inline photo", async (t) => {
+  const { chat, io, sent } = await fixture(t, [[generated], [choice("unknown")], [generated], [message]]);
+  await chat.reply(1, { text: "A landscape" }, io);
+  await chat.reply(1, { text: "A portrait" }, io);
+  assert.deepEqual(sent.map((item) => item.delivery), ["photo", "photo"]);
+});
+
+test("a natural-language request can change a photo to a file without regenerating the image", async (t) => {
+  const call = { type: "function_call", name: "resend_image", arguments: '{"delivery":"document"}' };
+  const { chat, io, restart, sent, loaded, requests } = await fixture(t, [[generated], [choice("photo")], [call]]);
+  await chat.reply(1, { text: "Draw a forest" }, io);
+  const note = await restart().reply(1, { text: "Send me that as a file" }, io);
+  assert.match(note, /compressed/);
+  assert.deepEqual(loaded, ["out-1"]);
+  assert.deepEqual(sent.map((item) => item.delivery), ["photo", "document"]);
+  assert.equal(sent[1]?.name, "image.png");
+  assert.equal(requests.length, 3);
+  assert.ok(requests[2]?.tools?.some((tool) => tool.type === "function" && tool.name === "resend_image"));
+  assert.deepEqual(await chat.lastFiles(1), [
+    { fileId: "out-2", kind: "image", name: "image.png", delivery: "document" },
+  ]);
+});
+
+test("a direct reply can request a particular existing image as a photo", async (t) => {
+  const call = { type: "function_call", name: "resend_image", arguments: '{"delivery":"photo"}' };
+  const { chat, io, sent, loaded } = await fixture(t, [[call]]);
+  await chat.reply(1, {
+    text: "Send this one as a regular photo",
+    replyTo: { text: "", media: { ...photo(12), name: "old.png" } },
+  }, io);
+  assert.deepEqual(loaded, ["telegram-12"]);
+  assert.equal(sent[0]?.delivery, "photo");
 });

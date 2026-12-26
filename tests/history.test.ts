@@ -62,6 +62,20 @@ test("uploads and outputs retain only Telegram metadata, including optional file
   assert.deepEqual(await readdir(directory), ["7.json"]);
 });
 
+test("delivery modes survive a round trip and legacy outputs stay unmarked", async (t) => {
+  const { directory, store } = await fixture(t);
+  const outputs: Media[] = [
+    { kind: "image", fileId: "preview", delivery: "photo" },
+    { kind: "image", fileId: "original", delivery: "document", name: "original.png" },
+    { kind: "document", fileId: "report", delivery: "document" },
+    { kind: "image", fileId: "legacy" },
+  ];
+  const history = { summary: "", turns: [{ user: "Draw", assistant: "Done", outputs }] };
+  await store.save(3, history);
+  assert.deepEqual(await new FileHistoryStore(directory).load(3), history);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "3.json"), "utf8")), history);
+});
+
 test("legacy photo references migrate to uploads without changing the transcript", async (t) => {
   const { directory, store } = await fixture(t);
   await mkdir(directory);
@@ -98,6 +112,9 @@ test("malformed history is preserved and errors omit private text", async (t) =>
       { uploads: [{ kind: "image", fileId: "data:image/png;base64,abc" }] },
       { outputs: [{ kind: "document", fileId: 1 }] },
       { outputs: [{ kind: "document", fileId: "x", name: false }] },
+      { outputs: [{ kind: "document", fileId: "x", delivery: "photo" }] },
+      { outputs: [{ kind: "image", fileId: "x", delivery: "video" }] },
+      { uploads: [{ kind: "image", fileId: "x", delivery: null }] },
       { uploads: [], imageFileId: "conflicting" },
     ].map((extra) => JSON.stringify({ summary: "", turns: [{ user: "x", assistant: "y", ...extra }] })),
   ]) {
