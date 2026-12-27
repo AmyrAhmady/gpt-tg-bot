@@ -80,3 +80,7 @@ Choose models available to your OpenAI project that support the enabled features
 ## Development
 
 Run `npm run dev` to watch the TypeScript source for changes. Run `npm run check` to type-check, run the offline tests and build `dist/`. The tests use simulated Telegram and OpenAI responses and require no credentials.
+
+## License
+
+GPTTGBot is licensed under the [Mozilla Public License 2.0](LICENSE).
