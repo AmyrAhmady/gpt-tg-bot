@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { FileHistoryStore, type History, type Media } from "../src/history.js";
 
 async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), "mao-history-"));
+  const root = await mkdtemp(join(tmpdir(), "gpt-history-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "history");
   return { directory, store: new FileHistoryStore(directory) };

@@ -1,5 +1,5 @@
 {
-  "name": "mao-gpt-tg-bot",
+  "name": "gpt-tg-bot",
   "version": "0.1.0",
   "private": true,
   "description": "A Telegram bot for private, persistent chats with OpenAI.",

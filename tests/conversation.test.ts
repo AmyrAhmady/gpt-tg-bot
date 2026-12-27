@@ -13,7 +13,7 @@ const image = { load: async () => imageUrl, send: async () => "sent-file-id" };
 const photo = (fileId: string): Media => ({ kind: "image", fileId });
 
 async function fixture(t: TestContext, outputs: (string | null)[]) {
-  const dir = await mkdtemp(join(tmpdir(), "mao-chat-"));
+  const dir = await mkdtemp(join(tmpdir(), "gpt-chat-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const requests: ResponseCreateParamsNonStreaming[] = [];
   // The actual SDK serializes requests and parses the mocked HTTP responses.

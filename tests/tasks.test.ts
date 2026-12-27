@@ -23,7 +23,7 @@ const choice = (delivery: string) => ({
 });
 
 async function fixture(t: TestContext, responses: object[][] = []) {
-  const dir = await mkdtemp(join(tmpdir(), "mao-tasks-"));
+  const dir = await mkdtemp(join(tmpdir(), "gpt-tasks-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const requests: ResponseCreateParamsNonStreaming[] = [];
   const client = new OpenAI({
